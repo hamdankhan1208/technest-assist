@@ -224,7 +224,7 @@ vector-store outages are reported as MCP tool errors rather than silent failures
 
 ## LangGraph intake and supervisor
 
-`agent_orchestration.py` contains the Monday Week 5 routing scaffold. It uses a
+`agent_orchestration.py` contains the routing scaffold. It uses a
 LangGraph state containing the incoming message, classified request type, and
 routing reason. The intake agent classifies product, company/policy, tender, and
 unsupported requests; the supervisor routes each type to its corresponding agent
