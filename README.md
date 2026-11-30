@@ -10,13 +10,13 @@
 
 TechNest Assist is a prototype AI assistant for a fictional technology retailer. The
 repository contains a repeatable sample-data generator, policy-grounded retrieval,
-read-only SQL and MCP product/document access, and a small Groq/Ollama LLM
-connectivity example.
+read-only SQL and MCP product/document access, LangGraph intake and supervisor
+routing, and a small Groq/Ollama LLM connectivity example.
 
 > **Project status:** Policy-grounded retrieval (RAG), read-only SQL product
-> lookups, and MCP tool exposure are implemented. Agent workflows,
-> human review, and email integration remain in development; the standalone LLM
-> example remains a smoke test.
+> lookups, MCP tool exposure, and the Week 5 LangGraph intake/supervisor routing
+> scaffold are implemented. SQL, RAG, reply, tender, human-review, and email
+> agents remain in development; the standalone LLM example remains a smoke test.
 
 ## Current capabilities
 
@@ -27,6 +27,9 @@ connectivity example.
   read-only, parameterized queries.
 - Expose read-only PostgreSQL and document retrieval through MCP tools:
   `get_product_by_code`, `search_products`, and `search_documents`.
+- Route incoming requests through a LangGraph intake agent and supervisor.
+  Supported routes identify product, company/policy, tender, and unsupported
+  request types.
 - Call a Groq chat model when configured, with Ollama as a fallback.
 - Index Word policy documents and optionally product PDFs in Qdrant; answer
   questions with source citations and abstain when relevant evidence is
@@ -42,7 +45,7 @@ flowchart TD
     llm["2. LLM connectivity<br/>Groq with Ollama fallback"]
     rag["3. Policy RAG<br/>Qdrant retrieval, citations, and abstention"]
     product["4. Product data<br/>Read-only SQL and MCP done"]
-    agents["Support agents and workflows"]
+    agents["5. Support agents and workflows<br/>Intake and supervisor started"]
     ui["Human-review support workspace"]
     email["Email integration"]
 
@@ -52,12 +55,14 @@ flowchart TD
     classDef next fill:#fff1cc,stroke:#b77900,color:#4a3100
     classDef planned fill:#e9e7ff,stroke:#6554a4,color:#292047
     class foundation,llm,rag,product done
-    class agents,ui,email planned
+    class agents next
+    class ui,email planned
 ```
 
 Policy RAG, read-only SQL product lookup, and read-only MCP exposure are
-implemented. Agent workflows, the review UI, and email integration remain future
-work.
+implemented. Week 5 begins with LangGraph intake and supervisor routing; SQL,
+RAG, reply, and tender agents are added in subsequent implementation steps.
+The review UI and email integration remain future milestones.
 
 ## How policy RAG works
 
@@ -105,6 +110,7 @@ flowchart TD
 - PostgreSQL
 - Qdrant
 - Groq API and Ollama
+- LangGraph
 - Docker Compose
 
 ## Prerequisites
@@ -216,6 +222,25 @@ and stock fields, `null` for a missing code, bounded search results, and
 `warranty_policy.docx` source metadata for a warranty question. Database and
 vector-store outages are reported as MCP tool errors rather than silent failures.
 
+## LangGraph intake and supervisor
+
+`agent_orchestration.py` contains the Monday Week 5 routing scaffold. It uses a
+LangGraph state containing the incoming message, classified request type, and
+routing reason. The intake agent classifies product, company/policy, tender, and
+unsupported requests; the supervisor routes each type to its corresponding agent
+node.
+
+The SQL, RAG, tender, and unsupported nodes are placeholders until their agent
+implementations are completed. Product and company requests currently demonstrate
+routing only and do not yet call PostgreSQL or document retrieval.
+
+Run focused routing tests or exercise the workflow directly:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_agent_orchestration.py -q
+.\.venv\Scripts\python.exe -c "import agent_orchestration as a; print(a.route_request('Is TN-LAP-0042 in stock?')); print(a.route_request('What is the warranty policy?'))"
+```
+
 ## Run the LLM example
 
 ### Groq
@@ -292,7 +317,8 @@ Install the development dependencies, including the test and lint tools:
 
 GitHub Actions runs these checks on pushes and pull requests. The automated test
 suite uses mocked database calls and in-memory Qdrant, so CI does not require
-Docker services, Ollama, or API keys.
+Docker services, Ollama, or API keys. LangGraph is included in
+`requirements-dev.txt` because the intake/supervisor tests run in CI.
 
 For live RAG evaluation against local Qdrant and Ollama/Groq:
 
@@ -316,6 +342,7 @@ periods.
 ├── data/                 # Generated sample documents and spreadsheets
 ├── tests/                # Automated tests
 ├── docker-compose.yml    # Local PostgreSQL, Qdrant, and Mailpit services
+├── agent_orchestration.py # LangGraph intake and supervisor routing scaffold
 ├── first_llm_call.py     # Groq/Ollama connectivity example
 ├── mcp_server.py         # Read-only product/document MCP tools
 ├── policy_rag.py         # Policy indexing and retrieval-augmented answers
