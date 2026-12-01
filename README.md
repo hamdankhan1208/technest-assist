@@ -14,9 +14,11 @@ read-only SQL and MCP product/document access, LangGraph intake and supervisor
 routing, and a small Groq/Ollama LLM connectivity example.
 
 > **Project status:** Policy-grounded retrieval (RAG), read-only SQL product
-> lookups, MCP tool exposure, and the Week 5 LangGraph intake/supervisor routing
-> scaffold are implemented. SQL, RAG, reply, tender, human-review, and email
-> agents remain in development; the standalone LLM example remains a smoke test.
+> lookups, MCP tool exposure, and LangGraph intake/supervisor routing are
+> implemented. The SQL and grounded RAG agent nodes execute real lookups; tender
+> reports, draft replies, and human-review routing are also in place. Tender
+> reports are not sent or approved automatically. Email sending is not
+> implemented. The standalone LLM example remains a smoke test.
 
 ## Current capabilities
 
@@ -36,33 +38,6 @@ routing, and a small Groq/Ollama LLM connectivity example.
   unavailable. Broad policy summaries exclude product datasheets.
 - Run automated tests and a named RAG evaluation suite for retrieval, citations,
   abstention, and known answer-grounding traps.
-
-## Milestone roadmap
-
-```mermaid
-flowchart TD
-    foundation["1. Project foundation<br/>Docker services and sample data"]
-    llm["2. LLM connectivity<br/>Groq with Ollama fallback"]
-    rag["3. Policy RAG<br/>Qdrant retrieval, citations, and abstention"]
-    product["4. Product data<br/>Read-only SQL and MCP done"]
-    agents["5. Support agents and workflows<br/>Intake and supervisor started"]
-    ui["Human-review support workspace"]
-    email["Email integration"]
-
-    foundation --> llm --> rag --> product --> agents --> ui --> email
-
-    classDef done fill:#d9f2e6,stroke:#27824b,color:#123b25
-    classDef next fill:#fff1cc,stroke:#b77900,color:#4a3100
-    classDef planned fill:#e9e7ff,stroke:#6554a4,color:#292047
-    class foundation,llm,rag,product done
-    class agents next
-    class ui,email planned
-```
-
-Policy RAG, read-only SQL product lookup, and read-only MCP exposure are
-implemented. Week 5 begins with LangGraph intake and supervisor routing; SQL,
-RAG, reply, and tender agents are added in subsequent implementation steps.
-The review UI and email integration remain future milestones.
 
 ## How policy RAG works
 
@@ -230,15 +205,43 @@ routing reason. The intake agent classifies product, company/policy, tender, and
 unsupported requests; the supervisor routes each type to its corresponding agent
 node.
 
-The SQL, RAG, tender, and unsupported nodes are placeholders until their agent
-implementations are completed. Product and company requests currently demonstrate
-routing only and do not yet call PostgreSQL or document retrieval.
+The SQL agent performs exact product-code lookups through the read-only PostgreSQL
+path. The RAG agent answers company/policy requests through the existing
+source-grounded policy workflow. Tender requests for tender 1-3 use the tender
+analysis pipeline, with the generated answer key as an explicitly identified
+fallback when analysis inputs or services are unavailable. Every specialist route
+prepares a draft response and marks the result as pending human review. Tender
+reports are never sent or approved automatically.
 
 Run focused routing tests or exercise the workflow directly:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/test_agent_orchestration.py -q
 .\.venv\Scripts\python.exe -c "import agent_orchestration as a; print(a.route_request('Is TN-LAP-0042 in stock?')); print(a.route_request('What is the warranty policy?'))"
+```
+
+## Tender analysis and Excel reports
+
+`tender_analysis.py` extracts numbered requirements and TechNest product codes from
+PDFs, then checks matching products through the existing read-only PostgreSQL lookup
+and checks ISO/CE evidence in `data/certificates.xlsx`. Each typed result contains
+requirement text and number, product code, `Yes`/`Partly`/`No` status, evidence, and
+source references. Unsupported or incomplete data remains unverified rather than
+being reported as a successful match. Missing or unreadable sources and database
+outages produce a bounded `TenderAnalysisError`; the tender agent then uses
+`data/tender_answer_key.xlsx` as a clearly labeled fallback when it is available.
+
+The agent returns requirement-level structured data and writes repeatable workbooks
+under `data/tender_reports/tender_<number>_analysis.xlsx`. Each report has a
+Requirements sheet and a Summary sheet with tender/source context, counts for Yes,
+Partly, and No, and a pending-review marker. The report writer replaces only its own
+managed workbook; it refuses to overwrite an unrelated file at the chosen path.
+Reports are never sent or approved automatically.
+
+Run focused tender and orchestration tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_tender_analysis.py tests/test_tender_reporting.py tests/test_agent_orchestration.py -q
 ```
 
 ## Run the LLM example
