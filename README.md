@@ -229,12 +229,15 @@ dots (green for Yes, yellow for Partly, red for No, and gray for Unverified), an
 source labels;
 an existing report can be downloaded when the orchestration result confirms that the
 report file exists. Dark mode is selected initially, and the sidebar switch supports
-both themes. Streamlit uses a light native base theme so its controls and popovers start
-from consistent light surfaces; the runtime stylesheet supplies the coordinated dark
-palette and component styling for either selection. Queue cards use keyed containers
-for their padded, bounded surfaces. The existing queue is rendered before synchronous
-request analysis begins, keeping its metrics and cards in place while the progress status
-is shown. The supplied animated logo respects reduced-motion preferences and includes a
+both themes. The theme toggle is in a full-width card at the bottom of the sidebar,
+with the switch aligned to the right; it collapses with the sidebar. The label is vertically
+aligned with the switch, and unused sidebar bottom padding is reduced to prevent a spurious
+scrollbar. The logo and review note remain above it. Streamlit uses a light native base
+theme so its controls and popovers start from consistent light surfaces; the runtime
+stylesheet supplies the coordinated dark palette and component styling for either
+selection. Queue cards use keyed containers for their padded, bounded surfaces. The
+existing queue is rendered before synchronous request analysis begins, keeping its metrics
+and cards in place while the progress status is shown. The supplied animated logo respects reduced-motion preferences and includes a
 text status. Request and generated-response text support Markdown formatting. Drafts
 begin with the generated response itself, without workflow wrapper text. Queue items,
 draft edits, and explicit approve/reject decisions are held in Streamlit session state
@@ -261,6 +264,65 @@ while analysis is running.
 Representative screenshots were captured during the pass, but the available image
 viewer could not display their PNG bytes, so pixel-by-pixel screenshot inspection was
 not possible; the browser checks were based on rendered DOM and computed styles.
+
+## Week 7 guardrails and observability
+
+All incoming requests pass through `week7_guardrails.py` before routing. The checks reject
+oversized input, unsupported control characters, prompt-injection or secret-disclosure
+attempts, direct review-bypass requests, and basic destructive-SQL wording. Generated
+responses are also checked for credentials before they become review drafts. Blocked
+requests remain pending human review and never reach a specialist agent.
+
+Set these optional environment variables to enable tracing and metric forwarding:
+
+```powershell
+$env:LANGFUSE_PUBLIC_KEY = "your-public-key"
+$env:LANGFUSE_SECRET_KEY = "your-secret-key"
+$env:LANGFUSE_BASE_URL = "https://cloud.langfuse.com"
+$env:TECHNEST_METRICS_ENDPOINT = "http://localhost:8000"
+```
+
+The Langfuse Copilot skill is installed at `.github/skills/langfuse` from
+`langfuse/skills` (revision `efd9779`). The request trace records the user message and
+final response after redacting common emails, phone numbers, and credential strings; it
+also nests route, SQL lookup, policy retrieval, and model-generation observations. Model
+name and provider token usage are captured when returned by the SDK.
+
+Langfuse credentials are validated once per process before tracing starts. If Langfuse
+returns an authorization error, tracing is disabled for that configuration and the
+assistant continues without repeatedly exporting spans. Check that the public and secret
+keys come from the same Langfuse project and that `LANGFUSE_BASE_URL` matches its region
+(EU `https://cloud.langfuse.com`, US `https://us.cloud.langfuse.com`, or the configured
+self-hosted URL); restart Streamlit after correcting settings. Never paste keys into
+source code or chat. Prometheus forwarding is disabled when
+`TECHNEST_METRICS_ENDPOINT` is absent. Tracing supports both the current
+`start_observation` SDK API and the older `trace` API. Neither integration can send or
+approve an email.
+
+Start the local monitoring stack with:
+
+```powershell
+docker compose up -d metrics prometheus grafana
+```
+
+Open Prometheus at `http://localhost:9090`, Grafana at `http://localhost:3000`, or
+metrics directly at `http://localhost:8000/metrics`. Grafana is provisioned with the
+Prometheus datasource and a TechNest request/outcome overview. Development credentials
+are `admin` / `technest`; change them for any shared environment.
+
+Product-code requests first retrieve exact catalog records from PostgreSQL, then use
+the configured Groq/Ollama chat model to write a customer-friendly draft grounded in
+those records. Multiple codes are supported, and underscores are normalized to the
+catalog's hyphen format. The answer is checked against SQL for the facts requested by
+the customer; a stock-only question does not require unrelated price, name, or quantity
+facts, or repeating a single product code already present in the question. Codes remain
+required to associate claims when multiple products are requested. Specifications absent
+from the SQL record are not guessed.
+
+If the LLM is unavailable or the draft fails verification, the workspace identifies the
+provider, shows the specific reason, and uses a deterministic SQL-backed response. Groq
+requests that fail can fall back to Ollama. Generated answers remain pending human review.
+
 
 Run focused routing tests or exercise the workflow directly:
 

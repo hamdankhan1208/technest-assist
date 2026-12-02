@@ -13,6 +13,7 @@ from tender_analysis import TenderAnalysisError, TenderAnalysisResult
     ("message", "request_type"),
     [
         ("Is TN-LAP-0042 in stock?", "product"),
+        ("What is TN_LAP_0042?", "product"),
         ("What is the laptop price?", "product"),
         ("What is the warranty policy?", "company"),
         ("When can I return an opened item?", "company"),
@@ -50,8 +51,12 @@ def test_supervisor_routes_each_request_type(request_type, expected_route):
 
 
 def test_route_request_rejects_empty_message():
-    with pytest.raises(ValueError, match="must not be empty"):
-        agent_orchestration.route_request("")
+    state = agent_orchestration.route_request("")
+
+    assert state["request_type"] == "unsupported"
+    assert state["agent"] == "guardrail"
+    assert state["guardrail_blocked"] is True
+    assert state["review_status"] == "pending_review"
 
 
 def test_sql_agent_returns_product_lookup(monkeypatch):
@@ -66,11 +71,244 @@ def test_sql_agent_returns_product_lookup(monkeypatch):
     monkeypatch.setattr(
         "product_queries.get_product_by_code", lambda product_code: product
     )
+    monkeypatch.setattr(
+        agent_orchestration,
+        "_product_answer",
+        lambda *args: "TN-LAP-0042 is in stock.",
+    )
 
     state = agent_orchestration.sql_agent({"message": "Is TN-LAP-0042 in stock?"})
 
     assert state["agent"] == "sql_agent"
     assert state["result"] == product
+    assert state["response"] == "TN-LAP-0042 is in stock."
+
+
+def test_sql_agent_supports_multiple_codes_and_underscore_separators(monkeypatch):
+    products = {
+        "TN-LAP-0001": ProductRecord(
+            "TN-LAP-0001", "Laptop One", "Laptop", Decimal("737.52"), 36
+        ),
+        "TN-LAP-0004": ProductRecord(
+            "TN-LAP-0004", "Laptop Four", "Laptop", Decimal("899.00"), 0
+        ),
+    }
+    looked_up = []
+    monkeypatch.setattr(
+        "product_queries.get_product_by_code",
+        lambda code: looked_up.append(code) or products.get(code),
+    )
+    captured = {}
+
+    def generate(message, records, missing):
+        captured["message"] = message
+        captured["records"] = records
+        captured["missing"] = missing
+        return "TN-LAP-0001 is in stock. TN-LAP-0004 is out of stock."
+
+    monkeypatch.setattr(agent_orchestration, "_product_answer", generate)
+    state = agent_orchestration.sql_agent(
+        {"message": "Is TN-LAP-0001 and TN_LAP_0004 in stock?"}
+    )
+
+    assert looked_up == ["TN-LAP-0001", "TN-LAP-0004"]
+    assert [product.product_code for product in captured["records"]] == looked_up
+    assert state["response"] == (
+        "TN-LAP-0001 is in stock. TN-LAP-0004 is out of stock."
+    )
+    assert state["result"]["products"] == tuple(products.values())
+
+
+def test_product_answer_uses_grounded_llm_messages(monkeypatch):
+    captured = {}
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    def generate(messages):
+        captured["messages"] = messages
+        return "TN-LAP-0042 is in stock."
+
+    monkeypatch.setattr("first_llm_call.generate_response", generate)
+    answer = agent_orchestration._product_answer(
+        "Is TN-LAP-0042 in stock?", (product,), ()
+    )
+
+    assert answer == "TN-LAP-0042 is in stock."
+    assert (
+        "Answer only the facts the customer asks about"
+        in captured["messages"][0]["content"]
+    )
+
+    assert "TN-LAP-0042" in captured["messages"][1]["content"]
+    assert "price 1250.00" in captured["messages"][1]["content"]
+    assert "stock quantity 7" in captured["messages"][1]["content"]
+
+
+def test_product_answer_rejects_contradictory_stock_claim():
+    product = ProductRecord(
+        "TN-LAP-0001", "Laptop One", "Laptop", Decimal("737.52"), 36
+    )
+
+    with pytest.raises(
+        agent_orchestration.ProductAnswerValidationError,
+        match="says TN-LAP-0001 is out of stock, but the catalog lists 36 units",
+    ):
+        agent_orchestration._validate_product_answer(
+            "Is TN-LAP-0001 in stock?",
+            "TN-LAP-0001 is not in stock.",
+            (product,),
+            (),
+        )
+
+
+def test_product_answer_validates_only_requested_stock_fact():
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    answer = agent_orchestration._validate_product_answer(
+        "Is TN-LAP-0042 in stock?",
+        "TN-LAP-0042 is in stock.",
+        (product,),
+        (),
+    )
+
+    assert answer == "TN-LAP-0042 is in stock."
+
+
+def test_product_answer_accepts_single_product_reply_without_repeating_code():
+    product = ProductRecord(
+        "TN-LAP-0034", "TechNest Laptop 34", "Laptop", Decimal("1099.00"), 12
+    )
+
+    answer = agent_orchestration._validate_product_answer(
+        "Is TN-LAP-0034 in stock?",
+        "Yes, it is currently in stock.",
+        (product,),
+        (),
+    )
+
+    assert answer == "Yes, it is currently in stock."
+
+
+def test_product_answer_validates_requested_price_without_unasked_fields():
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    answer = agent_orchestration._validate_product_answer(
+        "What is the price of TN-LAP-0042?",
+        "TN-LAP-0042 costs $1250.00.",
+        (product,),
+        (),
+    )
+
+    assert answer == "TN-LAP-0042 costs $1250.00."
+
+
+def test_product_answer_reports_which_requested_fact_is_missing():
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    with pytest.raises(
+        agent_orchestration.ProductAnswerValidationError,
+        match="omitted the catalog price for TN-LAP-0042",
+    ):
+        agent_orchestration._validate_product_answer(
+            "What is the price of TN-LAP-0042?",
+            "TN-LAP-0042 is a laptop.",
+            (product,),
+            (),
+        )
+
+
+def test_product_answer_validates_each_products_stock_claim_separately():
+    available = ProductRecord(
+        "TN-LAP-0001", "Laptop One", "Laptop", Decimal("737.52"), 36
+    )
+    unavailable = ProductRecord(
+        "TN-LAP-0004", "Laptop Four", "Laptop", Decimal("899.00"), 0
+    )
+    answer = "TN-LAP-0001 is in stock. TN-LAP-0004 is out of stock."
+
+    assert (
+        agent_orchestration._validate_product_answer(
+            "Are TN-LAP-0001 and TN-LAP-0004 in stock?",
+            answer,
+            (available, unavailable),
+            (),
+        )
+        == answer
+    )
+
+
+def test_product_answer_accepts_quantity_only_for_how_many_question():
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    answer = agent_orchestration._validate_product_answer(
+        "How many units of TN-LAP-0042 are in stock?",
+        "There are 7 units for TN-LAP-0042.",
+        (product,),
+        (),
+    )
+
+    assert answer == "There are 7 units for TN-LAP-0042."
+
+
+def test_product_answer_requires_exact_quantity_when_customer_asks():
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    with pytest.raises(
+        agent_orchestration.ProductAnswerValidationError,
+        match="omitted the catalog stock quantity",
+    ):
+        agent_orchestration._validate_product_answer(
+            "How many units of TN-LAP-0042 are in stock?",
+            "TN-LAP-0042 is in stock.",
+            (product,),
+            (),
+        )
+
+
+def test_product_answer_does_not_allow_invented_specifications():
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+
+    with pytest.raises(
+        agent_orchestration.ProductAnswerValidationError,
+        match="catalog has no specifications",
+    ):
+        agent_orchestration._validate_product_answer(
+            "What are the specifications of TN-LAP-0042?",
+            "TN-LAP-0042 has 32GB RAM and a 4K display.",
+            (product,),
+            (),
+        )
+
+
+def test_sql_agent_surfaces_llm_failure_and_uses_verified_fallback(monkeypatch):
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+    monkeypatch.setattr("product_queries.get_product_by_code", lambda code: product)
+
+    def fail_generation(*args):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(agent_orchestration, "_product_answer", fail_generation)
+    monkeypatch.setattr("first_llm_call.get_last_provider", lambda: "groq")
+    state = agent_orchestration.sql_agent({"message": "Is TN-LAP-0042 in stock?"})
+
+    assert state["llm_provider"] == "groq"
+    assert state["llm_error"] == "RuntimeError"
+    assert state["llm_error_details"] == "provider unavailable"
     assert "1250.00" in state["response"]
     assert "stock quantity is 7" in state["response"]
 
@@ -330,6 +568,50 @@ def test_route_request_returns_tender_analysis_pending_review(monkeypatch, tmp_p
     assert state["review_required"] is True
     assert state["review_status"] == "pending_review"
     assert state["draft_response"] == state["response"]
+
+
+def test_route_request_finishes_trace_and_reraises_unexpected_failure(monkeypatch):
+    finished = []
+
+    class FakeTrace:
+        def __init__(self, message):
+            pass
+
+        def finish(self, state):
+            finished.append(state)
+
+    def fail_build():
+        raise RuntimeError("workflow failed")
+
+    monkeypatch.setattr(agent_orchestration, "RequestTrace", FakeTrace)
+    monkeypatch.setattr(agent_orchestration, "build_workflow", fail_build)
+
+    with pytest.raises(RuntimeError, match="workflow failed"):
+        agent_orchestration.route_request("What is the warranty policy?")
+
+    assert finished[0]["agent"] == "workflow_error"
+    assert finished[0]["response"] == "RuntimeError"
+
+
+def test_route_request_preserves_llm_provider_when_draft_falls_back(monkeypatch):
+    product = ProductRecord(
+        "TN-LAP-0042", "TechNest Laptop 42", "Laptop", Decimal("1250.00"), 7
+    )
+    monkeypatch.setattr("product_queries.get_product_by_code", lambda code: product)
+    monkeypatch.setattr(
+        agent_orchestration,
+        "_product_answer",
+        lambda *args: (_ for _ in ()).throw(
+            agent_orchestration.ProductAnswerValidationError("draft rejected")
+        ),
+    )
+    monkeypatch.setattr("first_llm_call.get_last_provider", lambda: "groq")
+
+    state = agent_orchestration.route_request("Is TN-LAP-0042 in stock?")
+
+    assert state["llm_provider"] == "groq"
+    assert state["llm_error"] == "ProductAnswerValidationError"
+    assert state["review_status"] == "pending_review"
 
 
 def test_route_request_returns_selected_agent(monkeypatch):

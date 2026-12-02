@@ -16,6 +16,7 @@ from pypdf import PdfReader
 from qdrant_client import QdrantClient, models
 
 from first_llm_call import OLLAMA_MODEL, generate_response
+from observability import trace_observation
 
 # Keep settings here so they can be changed without editing the main logic.
 POLICY_DIRECTORY = Path(__file__).parent / "data" / "policies"
@@ -525,17 +526,35 @@ def answer_question(
     response_generator: Callable[[Sequence[dict[str, str]]], str] = generate_response,
 ) -> str:
     summary_request = _is_policy_summary_request(question)
-    if summary_request:
-        chunks = _select_summary_chunks(question, rag.get_all_chunks())
-        context = [(chunk.source, chunk.section_id, chunk.text) for chunk in chunks]
-    else:
-        # Fact questions retain the existing top-three relevance-filtered search.
-        results = rag.search(question)
-        context = [
-            (result.source, result.section_id, result.text)
-            for result in results
-            if result.score >= MIN_RELEVANCE_SCORE
-        ]
+    with trace_observation(
+        name="retrieve-policy-context",
+        as_type="retriever",
+        input={"query": question},
+        metadata={"collection": COLLECTION_NAME, "summary_request": summary_request},
+    ) as observation:
+        if summary_request:
+            chunks = _select_summary_chunks(question, rag.get_all_chunks())
+            context = [(chunk.source, chunk.section_id, chunk.text) for chunk in chunks]
+        else:
+            # Fact questions retain the existing top-three relevance-filtered search.
+            results = rag.search(question)
+            context = [
+                (result.source, result.section_id, result.text)
+                for result in results
+                if result.score >= MIN_RELEVANCE_SCORE
+            ]
+        if observation is not None:
+            observation.update(
+                output={
+                    "retrieved_chunk_count": len(context),
+                    "sources": list(dict.fromkeys(source for source, _, _ in context)),
+                    "chunks": [
+                        {"source": source, "section": section, "text": text}
+                        for source, section, text in context
+                    ],
+                    "relevance_cutoff": MIN_RELEVANCE_SCORE,
+                }
+            )
 
     if not context:
         # Do not let the model guess if retrieval found no relevant policy text.

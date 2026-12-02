@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   postgres:
     image: postgres:15-alpine
@@ -29,6 +27,45 @@ services:
       - "8025:8025"
       - "1025:1025"
 
+  metrics:
+    image: python:3.12-slim
+    container_name: technest_metrics
+    working_dir: /app
+    environment:
+      TECHNEST_METRICS_HOST: 0.0.0.0
+    volumes:
+      - ./:/app
+    command: >-
+      sh -c "pip install --quiet fastapi uvicorn prometheus-client && uvicorn metrics_server:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: technest_prometheus
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - metrics
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: technest_grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: technest
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
 volumes:
   pgdata:
   qdrant_data:
+  grafana_data:

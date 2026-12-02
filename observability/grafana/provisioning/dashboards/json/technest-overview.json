@@ -1,0 +1,29 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "graphTooltip": 0,
+  "panels": [
+    {
+      "datasource": "Prometheus",
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "id": 1,
+      "targets": [{"expr": "sum(rate(technest_requests_total[5m]))", "legendFormat": "Requests"}],
+      "title": "Processed requests",
+      "type": "timeseries"
+    },
+    {
+      "datasource": "Prometheus",
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "id": 2,
+      "targets": [{"expr": "sum by (outcome) (technest_requests_total)", "legendFormat": "{{outcome}}"}],
+      "title": "Requests by outcome",
+      "type": "bargauge"
+    }
+  ],
+  "schemaVersion": 39,
+  "title": "TechNest Assist",
+  "uid": "technest-assist",
+  "version": 1
+}

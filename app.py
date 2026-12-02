@@ -7,6 +7,7 @@ from uuid import uuid4
 import streamlit as st
 
 from agent_orchestration import route_request
+from observability import record_review_decision as record_review_metric
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 LOGO_PATH = PROJECT_ROOT / "assets" / "technest_logo_transparent_500x500.png"
@@ -36,6 +37,11 @@ def create_review_item(
         "generated_draft_response": draft,
         "draft_response": draft,
         "draft_edited": False,
+        "guardrail_blocked": result.get("guardrail_blocked", False),
+        "guardrail_reason": result.get("guardrail_reason", ""),
+        "llm_error": result.get("llm_error", ""),
+        "llm_error_details": result.get("llm_error_details", ""),
+        "llm_provider": result.get("llm_provider", ""),
         "review_state": result.get("review_status", "pending_review"),
     }
 
@@ -59,6 +65,7 @@ def record_review_decision(
     if item.get("review_state") != "pending_review":
         raise ValueError("Only pending requests can be approved or rejected.")
     item["review_state"] = decision
+    record_review_metric(decision)
 
 
 def filter_queue(
@@ -188,6 +195,36 @@ def _theme_stylesheet(dark_mode: bool) -> str:
         border-right: 1px solid var(--border-color);
     }}
     [data-testid="stSidebar"] img {{ filter: {logo_filter}; }}
+    [data-testid="stSidebarUserContent"] {{ padding-bottom: 1rem; }}
+    [data-testid="stSidebar"] [class*="st-key-sidebar-layout"] {{
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        min-height: calc(100vh - 6rem);
+    }}
+    [data-testid="stSidebar"] [class*="st-key-sidebar-layout"] > [data-testid="stLayoutWrapper"]:has(> [class*="st-key-sidebar-theme-card"]) {{
+        margin-top: auto;
+    }}
+    [data-testid="stSidebar"] [class*="st-key-sidebar-theme-card"] {{
+        box-sizing: border-box;
+        width: 100%;
+        padding: 0.75rem 1rem;
+        background: var(--surface-color);
+        color: var(--text-color);
+        border: 1px solid var(--border-color);
+        border-radius: 14px;
+    }}
+    [data-testid="stSidebar"] [class*="st-key-sidebar-theme-card"] [data-testid="stHorizontalBlock"] {{
+        align-items: center;
+    }}
+    [data-testid="stSidebar"] [class*="st-key-sidebar-theme-card"] [data-testid="stMarkdownContainer"] {{
+        margin-bottom: 0;
+    }}
+    [data-testid="stSidebar"] [class*="st-key-sidebar-theme-card"] [data-testid="stMarkdownContainer"] p {{
+        margin: 0;
+        color: var(--text-color);
+        line-height: 1.2;
+    }}
     [data-testid="stHeader"] {{ background: transparent; }}
     [data-testid="stMainBlockContainer"] {{
         max-width: 1440px;
@@ -521,19 +558,32 @@ def _render_product_evidence(result: Any) -> None:
     if result is None:
         st.info("The product route returned no product record.")
         return
-    if all(
-        hasattr(result, field)
-        for field in ("product_code", "name", "price", "stock_quantity")
-    ):
-        st.text(f"Product code: {result.product_code}")
-        st.text(f"Product: {result.name}")
-        st.text(f"Price: {result.price}")
-        st.text(f"Stock quantity: {result.stock_quantity}")
-        if hasattr(result, "category"):
-            st.text(f"Category: {result.category}")
-        st.caption("Evidence source: PostgreSQL read-only product lookup.")
+
+    if isinstance(result, dict) and "products" in result:
+        products = result.get("products", ())
+        missing_codes = result.get("missing_codes", ())
+        for product in products:
+            _render_product_record(product)
+        for code in missing_codes:
+            st.warning(f"No product was found for {code}.")
+        if not products and not missing_codes:
+            st.info("The catalog returned no matching product records.")
+        return
+
+    if hasattr(result, "product_code"):
+        _render_product_record(result)
     else:
         st.info("The product route returned no separately structured evidence.")
+
+
+def _render_product_record(product: Any) -> None:
+    st.text(f"Product code: {product.product_code}")
+    st.text(f"Product: {product.name}")
+    st.text(f"Price: {product.price}")
+    st.text(f"Stock quantity: {product.stock_quantity}")
+    if hasattr(product, "category"):
+        st.text(f"Category: {product.category}")
+    st.caption("Evidence source: PostgreSQL read-only product lookup.")
 
 
 def _render_tender_evidence(result: dict[str, Any]) -> None:
@@ -719,6 +769,11 @@ def _render_detail(item: dict[str, Any]) -> None:
         f"Request {item['id'][:8]} | "
         f"{item['review_state'].replace('_', ' ').capitalize()}"
     )
+    if item.get("guardrail_blocked"):
+        st.error(
+            "Guardrail: "
+            + (item.get("guardrail_reason") or "This request was blocked.")
+        )
 
     tab_labels = ["Overview", "Draft & review", "Evidence"]
     if item["request_type"] == "tender":
@@ -733,6 +788,13 @@ def _render_detail(item: dict[str, Any]) -> None:
         with response_col:
             st.subheader("Generated response")
             st.markdown(item["response"] or "The workflow returned no response text.")
+            if item.get("llm_error"):
+                provider = item.get("llm_provider") or "unknown provider"
+                details = item.get("llm_error_details")
+                st.warning(
+                    f"The {provider} draft could not be used "
+                    f"({details or item['llm_error']}); showing the verified SQL fallback."
+                )
         if item["request_type"] == "tender":
             result = item.get("result")
             if (
@@ -809,9 +871,17 @@ def main() -> None:
         unsafe_allow_html=True,
     )
     with st.sidebar:
-        st.toggle("Dark mode", key="dark_mode")
-        st.image(str(LOGO_PATH), width=64, caption="TechNest Assist")
-        st.caption("Internal review only - no email or report distribution")
+        with st.container(key="sidebar-layout"):
+            st.image(str(LOGO_PATH), width=64, caption="TechNest Assist")
+            st.caption("Internal review only - no email or report distribution")
+            with st.container(key="sidebar-theme-card"):
+                label_column, toggle_column = st.columns(
+                    [4, 1], vertical_alignment="center"
+                )
+                label_column.markdown("**Dark/Light Mode**")
+                toggle_column.toggle(
+                    "Dark/Light Mode", key="dark_mode", label_visibility="collapsed"
+                )
 
     if st.session_state.workspace_view == "Request detail":
         selected_id = st.session_state.get("selected_item_id")

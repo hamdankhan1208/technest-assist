@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import agent_orchestration
+import app as app_module
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -26,6 +27,7 @@ def review_item():
             "agent": "tender_agent",
             "response": "Tender review prepared.",
             "draft_response": "Generated draft",
+            "llm_provider": "groq",
             "result": {
                 "source": "tender_analysis",
                 "requirements": [{"requirement_number": 1, "status": "Yes"}],
@@ -40,6 +42,7 @@ def test_create_review_item_starts_pending_with_distinct_generated_draft(review_
     assert review_item["review_state"] == "pending_review"
     assert review_item["draft_response"] == "Generated draft"
     assert review_item["generated_draft_response"] == "Generated draft"
+    assert review_item["llm_provider"] == "groq"
     assert review_item["draft_edited"] is False
 
 
@@ -152,12 +155,22 @@ def test_empty_streamlit_queue_is_explicit_and_contains_no_fixtures():
 
     assert not app_test.exception
     assert app_test.session_state["dark_mode"] is False
+    assert any(toggle.label == "Dark/Light Mode" for toggle in app_test.toggle)
     stylesheet = next(
         element.value
         for element in app_test.markdown
         if '[data-testid="stAlertContainer"]' in element.value
     )
     assert "--text-color: #10212C" in stylesheet
+    assert '[class*="st-key-sidebar-layout"]' in stylesheet
+    assert '[class*="st-key-sidebar-theme-card"]' in stylesheet
+    assert ':has(> [class*="st-key-sidebar-theme-card"])' in stylesheet
+    assert (
+        '[data-testid="stSidebarUserContent"] { padding-bottom: 1rem; }' in stylesheet
+    )
+    assert "margin-bottom: 0;" in stylesheet
+    assert "line-height: 1.2" in stylesheet
+    assert "min-height: calc(100vh - 6rem)" in stylesheet
     assert '[data-testid^="stAlertContent"]' in stylesheet
     assert any("queue is empty" in item.value.casefold() for item in app_test.info)
     assert not app_test.session_state["review_items"]
@@ -288,6 +301,36 @@ def test_tender_detail_and_confirmed_decision_are_session_only(monkeypatch):
     overview_tab = next(tab for tab in app_test.tabs if tab.label == "Overview")
     assert any(
         "generated as pending review" in item.value for item in overview_tab.info
+    )
+
+
+def test_product_validation_failure_detail_is_shown_in_review_workspace(monkeypatch):
+    def route_request(message):
+        return {
+            "request_type": "product",
+            "agent": "sql_agent",
+            "response": "TN-LAP-0001 is in stock; stock quantity is 36.",
+            "llm_error": "ProductAnswerValidationError",
+            "llm_error_details": "The draft says TN-LAP-0001 is out of stock, but the catalog lists 36 units.",
+            "llm_provider": "groq",
+        }
+
+    monkeypatch.setattr(agent_orchestration, "route_request", route_request)
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    app_test = AppTest.from_file(str(app_path)).run()
+    app_test.text_area(key="request_message").set_value("Is TN-LAP-0001 in stock?")
+    next(
+        button for button in app_test.button if button.label == "Analyze request"
+    ).click().run()
+
+    assert not app_test.exception
+    assert app_test.session_state["review_items"][0]["llm_error_details"].startswith(
+        "The draft says TN-LAP-0001 is out of stock"
+    )
+    overview_tab = next(tab for tab in app_test.tabs if tab.label == "Overview")
+    assert any(
+        "could not be used" in item.value and "lists 36 units" in item.value
+        for item in overview_tab.warning
     )
 
 
@@ -488,6 +531,23 @@ def test_sidebar_theme_toggle_switches_complete_theme_palette():
     assert "--background-color: #07111D" in dark_stylesheet
     assert "color-scheme: dark" in dark_stylesheet
     assert "filter: brightness(0) invert(1)" in dark_stylesheet
+
+
+def test_workspace_review_decision_records_session_metric(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(
+        app_module,
+        "record_review_metric",
+        lambda decision: recorded.append(decision),
+    )
+    item = {
+        "review_state": "pending_review",
+    }
+
+    record_review_decision(item, "approved")
+
+    assert item["review_state"] == "approved"
+    assert recorded == ["approved"]
 
 
 def test_workspace_has_no_mail_or_distribution_actions():
