@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 1105 1073">
+
+  <style>
+    .logo {
+      fill: #70E9D8;
+      transform-box: view-box;
+      transform-origin: 50% 50%;
+      animation: logo-spin 3s ease-in-out infinite;
+    }
+
+    @keyframes logo-spin {
+      from {
+        transform: rotate(0deg);
+      }
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .logo {
+        animation: none;
+      }
+    }
+  </style>
+
+  <g class="logo" stroke-width="0">
+    <path d="M111 466.5V825l64.8.2 64.7.3.3 70.3.2 70.2h281v-74l-38.7-.2-38.8-.3v-66l209.8-.3L864 825V248H583v71l105.8.2 105.7.3v434h-352v-70l143.8-.3L730 683V388H583v71l38.8.2 38.7.3v152h-216v-152l38.8-.3 38.7-.2v-71H375l-.2 252.7-.3 252.8h-64v-574l105.8-.3L522 319v-71H243.2l-.6 15.2c-.3 8.4-.9 121.7-1.3 251.8l-.8 236.5-30.5 1c-16.8.6-30.8.8-31.3.5-.4-.4-.6-129.5-.5-287.1l.3-286.4 171.8-.3L522 179v-71H111z"></path>
+
+    <path d="M583 143.5V179l171.8.2 171.7.3v714l-170.7.3-170.8.2v69h410V108H583z"></path>
+  </g>
+
+</svg>

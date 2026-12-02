@@ -213,6 +213,55 @@ fallback when analysis inputs or services are unavailable. Every specialist rout
 prepares a draft response and marks the result as pending human review. Tender
 reports are never sent or approved automatically.
 
+## Streamlit human-review workspace
+
+Run the internal review workspace from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+Submit a real product, policy, tender, or unsupported request to add it to the
+current browser session's queue. Starter prompts, search and filters, queue status
+counts, and focused detail tabs help reviewers move between requests, drafts, and
+evidence. Tender requirements are individually expandable, prefixed with status-colored
+dots (green for Yes, yellow for Partly, red for No, and gray for Unverified), and include
+source labels;
+an existing report can be downloaded when the orchestration result confirms that the
+report file exists. Dark mode is selected initially, and the sidebar switch supports
+both themes. Streamlit uses a light native base theme so its controls and popovers start
+from consistent light surfaces; the runtime stylesheet supplies the coordinated dark
+palette and component styling for either selection. Queue cards use keyed containers
+for their padded, bounded surfaces. The existing queue is rendered before synchronous
+request analysis begins, keeping its metrics and cards in place while the progress status
+is shown. The supplied animated logo respects reduced-motion preferences and includes a
+text status. Request and generated-response text support Markdown formatting. Drafts
+begin with the generated response itself, without workflow wrapper text. Queue items,
+draft edits, and explicit approve/reject decisions are held in Streamlit session state
+only; they are not shared or persisted across sessions.
+Review decisions do not send email, distribute reports, or call an approval service.
+No demo requests are loaded automatically.
+
+Run focused workspace tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_review_workspace.py -q
+```
+
+The UI regression pass was checked against Streamlit 1.68.0 in headless Edge using
+both an empty queue and a populated fixture. Browser DOM/computed-style checks covered
+both themes, open select dropdowns, keyed card bounds, inactive tabs, product and
+expanded/collapsed tender evidence, form labels, semantic alert surfaces, approval
+confirmation and Cancel, and report download state. Alert colors are applied to the
+outer Streamlit alert container so its default light surface cannot frame the themed
+message. At a 390px viewport, queue cards stayed within the available width; keyboard
+focus and reduced-motion behavior were also checked. A deliberately slow-route fixture
+confirmed that queue metrics and request-card content retain their horizontal layouts
+while analysis is running.
+Representative screenshots were captured during the pass, but the available image
+viewer could not display their PNG bytes, so pixel-by-pixel screenshot inspection was
+not possible; the browser checks were based on rendered DOM and computed styles.
+
 Run focused routing tests or exercise the workflow directly:
 
 ```powershell

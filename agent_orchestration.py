@@ -393,11 +393,10 @@ def tender_agent(state: AgentState) -> AgentState:
 
 
 def reply_agent(state: AgentState) -> AgentState:
-    """Prepare a response draft without sending or approving anything."""
+    """Prepare a clean editable response draft without sending or approving anything."""
 
     response = state.get("response", "I could not determine a safe response.")
-    draft = f"Draft response:\n{response}\n\nPlease review before sending."
-    return {"draft_response": draft}
+    return {"draft_response": response}
 
 
 def human_review_agent(state: AgentState) -> AgentState:

@@ -1,6 +1,11 @@
 .venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
 NEXT_SESSION_HANDOFF.md
-.vscode
+.vscode/
+.vs/
+.streamlit/secrets.toml
 policy_rag_2.py

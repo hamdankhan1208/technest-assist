@@ -307,8 +307,10 @@ def test_reply_and_human_review_agents_prepare_pending_draft():
     )
     review_state = agent_orchestration.human_review_agent(draft_state)
 
-    assert "Draft response:" in draft_state["draft_response"]
-    assert draft_state["draft_response"].endswith("Please review before sending.")
+    assert (
+        draft_state["draft_response"]
+        == "The warranty is 24 months. [warranty_policy.docx]"
+    )
     assert review_state["review_required"] is True
     assert review_state["review_status"] == "pending_review"
 
@@ -327,7 +329,7 @@ def test_route_request_returns_tender_analysis_pending_review(monkeypatch, tmp_p
     assert state["result"]["requirements"][0]["requirement_number"] == 1
     assert state["review_required"] is True
     assert state["review_status"] == "pending_review"
-    assert "Please review before sending." in state["draft_response"]
+    assert state["draft_response"] == state["response"]
 
 
 def test_route_request_returns_selected_agent(monkeypatch):
@@ -341,6 +343,6 @@ def test_route_request_returns_selected_agent(monkeypatch):
     assert state["request_type"] == "product"
     assert state["agent"] == "sql_agent"
     assert state["response"] == "No product was found for TN-LAP-0042."
-    assert "Draft response:" in state["draft_response"]
+    assert state["draft_response"] == state["response"]
     assert state["review_required"] is True
     assert state["review_status"] == "pending_review"
