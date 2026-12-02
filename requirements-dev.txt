@@ -1,4 +1,4 @@
-# Test-suite dependencies and quality tools; excludes unused ML/runtime packages.
+# Test-suite dependencies, UI runtime, and quality tools; excludes unused ML packages.
 pytest>=8.1.0
 black>=24.2.0
 ruff>=0.11.0
@@ -14,3 +14,4 @@ pandas>=2.2.1
 openpyxl>=3.1.5
 pypdf>=4.1.0
 httpx>=0.27.0
+streamlit>=1.32.0
