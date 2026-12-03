@@ -14,11 +14,12 @@ read-only SQL and MCP product/document access, LangGraph intake and supervisor
 routing, and a small Groq/Ollama LLM connectivity example.
 
 > **Project status:** Policy-grounded retrieval (RAG), read-only SQL product
-> lookups, MCP tool exposure, and LangGraph intake/supervisor routing are
-> implemented. The SQL and grounded RAG agent nodes execute real lookups; tender
-> reports, draft replies, and human-review routing are also in place. Tender
-> reports are not sent or approved automatically. Email sending is not
-> implemented. The standalone LLM example remains a smoke test.
+> lookups, MCP tool exposure, LangGraph routing, tender analysis, and a Streamlit
+> human-review workspace are implemented. Email import supports Mailpit and Gmail;
+> outbound delivery requires approval and a separate confirmation. The user
+> confirmed a live Gmail OAuth/send test, while Gmail inbound fetch still needs a
+> credentialed, narrowly scoped check. Tender reports are not sent automatically.
+> The standalone LLM example remains a smoke test.
 
 ## Current capabilities
 
@@ -36,6 +37,8 @@ routing, and a small Groq/Ollama LLM connectivity example.
 - Index Word policy documents and optionally product PDFs in Qdrant; answer
   questions with source citations and abstain when relevant evidence is
   unavailable. Broad policy summaries exclude product datasheets.
+- Import Mailpit or Gmail messages into a session-only review queue with message
+  provenance, duplicate protection, and approval plus confirmation before sending.
 - Run automated tests and a named RAG evaluation suite for retrieval, citations,
   abstention, and known answer-grounding traps.
 
@@ -125,6 +128,71 @@ The services are available at:
 | Qdrant gRPC | `localhost:6334` |
 | Mailpit web UI | `http://localhost:8025` |
 | Mailpit SMTP | `localhost:1025` |
+
+## Email intake and reviewed delivery
+
+`email_service.py` provides normalized Mailpit and Gmail adapters with an explicit
+approval gate:
+
+- `normalize_mailpit_message()` converts Mailpit API sender, recipient, subject,
+  and text fields into bounded values.
+- `fetch_mailpit_messages()` reads recent messages from the local Mailpit API.
+- `send_mailpit_email()` sends text through the Mailpit SMTP server only when
+  `approved=True` is supplied explicitly.
+
+The default Mailpit settings can be overridden with:
+
+| Variable | Default |
+| --- | --- |
+| `TECHNEST_MAILPIT_API_URL` | `http://localhost:8025` |
+| `TECHNEST_MAILPIT_SMTP_HOST` | `localhost` |
+| `TECHNEST_MAILPIT_SMTP_PORT` | `1025` |
+| `TECHNEST_MAIL_FROM` | `technest-assist@localhost` |
+
+Run the focused tests with:
+
+```powershell
+\.venv\Scripts\python.exe -m pytest tests/test_email_service.py tests/test_review_workspace.py -q
+```
+
+The workspace tests cover explicit Mailpit fetch, duplicate and empty-message
+handling, manual outbound drafts, provider preservation, approval gating, and
+confirmation-gated sending. Fetch and send AppTests mock the external transport,
+so they do not deliver real mail.
+
+The Streamlit workspace exposes an explicit email-provider selector for Mailpit
+or Gmail. Importing messages routes them into the session queue once and preserves
+provider, message ID, sender, recipient, and subject provenance. The **Compose test
+email** form also creates a pending-review draft for an explicitly entered
+recipient, subject, and body. Both imported replies and composed emails must first
+be approved, then separately confirmed before the edited draft is sent through the
+selected provider. This workflow does not distribute tender reports.
+
+Gmail uses the same normalized message envelope and approval gate. Configure OAuth
+with environment variables rather than committing credentials:
+
+| Variable | Purpose |
+| --- | --- |
+| `TECHNEST_GMAIL_CREDENTIALS_FILE` | Local OAuth client secrets JSON; defaults to `credentials.json` |
+| `TECHNEST_GMAIL_TOKEN_FILE` | Refreshed OAuth token JSON; defaults to `token.json` |
+| `TECHNEST_GMAIL_QUERY` | Gmail inbox search query; defaults to `in:inbox` |
+| `TECHNEST_GMAIL_FROM` | Outbound label metadata; Gmail sends as `me` unless overridden |
+
+`fetch_email_messages(provider="gmail")` and `send_email(provider="gmail", ...)`
+provide provider-neutral dispatch. Gmail OAuth is initiated only when Gmail is
+selected and a fetch or confirmed send is requested. The user confirmed a live
+OAuth/send test and that Gmail returned an inbound message which was routed to the
+policy/company queue as pending review; fetching again skipped its duplicate. A
+later message was skipped because the adapter returned an empty body. The adapter
+now recursively searches nested Gmail MIME parts and prefers the plain-text body,
+converts HTML-only bodies to text while ignoring images/scripts/styles, removes
+recognized CID image placeholders, signatures, quoted replies, and confidentiality
+footers, and routes only the remaining body text (never the subject). This parsing
+fix is covered by nested-MIME tests but still needs a live retry. Message ID and
+email header provenance remain attached to the review item. Fetch results report
+already-imported IDs, empty usable bodies, and missing message IDs separately, so
+a skipped message is not confused with a Gmail search returning no matches.
+Automated tests mock Gmail transport and do not use live OAuth.
 
 ## Generate sample data
 
@@ -448,6 +516,74 @@ and answer grounding. Passing retrieval and citation checks does not by itself
 prove every sentence is supported; the case suite includes forbidden-answer
 terms for known grounding traps such as mixing unopened and defective return
 periods.
+
+## Week 8 representative cross-workflow evaluation — 2026-12-03
+
+The prior session's exact 30-case question file was not present in the repository
+or session artifacts, so this is a fresh, representative 30-case rerun, not a
+case-for-case reproduction. It used the current seeded PostgreSQL catalog, 200
+product PDFs, three policy DOCX files in Qdrant, and the live tender PDFs,
+certificate workbook, and catalog. The run scored 23/30 correctness checks,
+29/30 source-support checks, and 3/3 abstentions. Generation used Ollama
+`llama3.2:1b` for 22 cases; eight cases were deterministic/no-generation. The
+source-support score checks expected source/fact evidence and citations; it is not
+a complete claim-by-claim semantic audit.
+
+The scope was mixed: catalog cases used `route_request()`, PDF and policy answers
+used `PolicyRAG.answer_question()`, tender cases used `analyze_tender()` directly
+(without writing reports), and abstentions used the RAG answer path. This is not a
+full Streamlit/email end-to-end acceptance run. The detailed case outcomes are:
+
+| Case | Check | Correct | Source supported | Abstained | Provider / model | Source check |
+| --- | --- | --- | --- | --- | --- | --- |
+| CAT-01 | Catalog price, TN-LAP-0001 | Yes | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-02 | Catalog stock quantity, TN-LAP-0001 | Yes | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-03 | Catalog category, TN-MON-0002 | Yes | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-04 | Catalog name, TN-MON-0002 | Yes | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-05 | Availability, TN-OFF-0003 | No | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-06 | Catalog price, TN-LAP-0004 | Yes | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-07 | Catalog stock quantity, TN-MON-0005 | Yes | Yes | No | Ollama / llama3.2:1b | PostgreSQL |
+| CAT-08 | Missing code, TN-LAP-9999 | Yes | Yes | No | No generation | PostgreSQL |
+| PDF-01 | Datasheet name, TN-LAP-0001 | No | Yes | No | Ollama / llama3.2:1b | TN-LAP-0001.pdf |
+| PDF-02 | Datasheet category, TN-LAP-0004 | Yes | Yes | No | Ollama / llama3.2:1b | TN-LAP-0004.pdf |
+| PDF-03 | Datasheet price, TN-LAP-0007 | Yes | Yes | No | Ollama / llama3.2:1b | TN-LAP-0007.pdf |
+| PDF-04 | Datasheet stock quantity, TN-MON-0002 | No | Yes | No | Ollama / llama3.2:1b | TN-MON-0002.pdf |
+| PDF-05 | Datasheet name, TN-MON-0005 | Yes | Yes | No | Ollama / llama3.2:1b | TN-MON-0005.pdf |
+| PDF-06 | Datasheet category, TN-OFF-0003 | Yes | Yes | No | Ollama / llama3.2:1b | TN-OFF-0003.pdf |
+| PDF-07 | Datasheet price, TN-OFF-0006 | No | No | No | Ollama / llama3.2:1b | Expected PDF not retrieved/cited |
+| POL-01 | Hardware warranty term | Yes | Yes | No | Ollama / llama3.2:1b | warranty_policy.docx |
+| POL-02 | Extended support availability | No | Yes | No | Ollama / llama3.2:1b | warranty_policy.docx |
+| POL-03 | Unopened return window | Yes | Yes | No | Ollama / llama3.2:1b | returns_policy.docx |
+| POL-04 | Defective return period | No | Yes | No | Ollama / llama3.2:1b | returns_policy.docx |
+| POL-05 | Standard shipping timeframe | Yes | Yes | No | Ollama / llama3.2:1b | delivery_policy.docx |
+| POL-06 | Corporate express shipping | Yes | Yes | No | Ollama / llama3.2:1b | delivery_policy.docx |
+| POL-07 | Bulk free-delivery threshold | No | Yes | No | Ollama / llama3.2:1b | delivery_policy.docx |
+| POL-08 | Summary of all policies | Yes | Yes | No | Ollama / llama3.2:1b | All three policy DOCX files |
+| TEN-01 | Tender 1 vs answer key/evidence | Yes | Yes | No | No generation | tender_1.pdf, PostgreSQL, certificates.xlsx |
+| TEN-02 | Tender 2 vs answer key/evidence | Yes | Yes | No | No generation | tender_2.pdf, PostgreSQL, certificates.xlsx |
+| TEN-03 | Tender 3 vs answer key/evidence | Yes | Yes | No | No generation | tender_3.pdf, PostgreSQL, certificates.xlsx |
+| TEN-04 | Tender 1 requirement 1 evidence | Yes | Yes | No | No generation | tender_1.pdf, PostgreSQL, certificates.xlsx |
+| ABS-01 | Unsupported reward-points policy | Yes | Yes | Yes | No generation | No supporting source; abstained |
+| ABS-02 | Unsupported employee-bonus policy | Yes | Yes | Yes | No generation | No supporting source; abstained |
+| ABS-03 | Unsupported Saturday-carrier/tracking policy | Yes | Yes | Yes | No generation | No supporting source; abstained |
+
+The current failures were CAT-05, PDF-01, PDF-04, PDF-07, POL-02, POL-04, and
+POL-07. In particular, PDF-07 missed the expected source, and the policy failures
+were answer-term/wording checks despite source retrieval and citation. The prior
+session separately reported 23/30, 27/30 source-supported, and different failure
+IDs (PDF-03/05/06 and POL-01/02/04/07); do not treat the two runs as comparable
+because their exact case lists differ.
+
+Live local checks on this run: metrics `/health` returned `ok`, Prometheus was
+ready, and Grafana health returned `ok`. Prometheus showed historical aggregate
+request counters of product 19, company 18, unsupported 3, and tender 8, all with
+`pending_review`, plus 2 approved review decisions. These counters are not
+attributable to this evaluation run. The Grafana API search returned 401; its
+provisioning JSON exists, but the dashboard UI was not verified. Langfuse keys
+were unset, so no live trace was sent or inspected. Gmail credentials/token files
+and Gmail environment settings were absent; no inbox fetch was attempted. The
+user's earlier approved Gmail outbound-send confirmation remains the only live
+Gmail verification. Browser visual checks were not performed during this run.
 
 ## Repository layout
 

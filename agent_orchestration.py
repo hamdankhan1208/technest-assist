@@ -56,7 +56,6 @@ def classify_request(message: str) -> tuple[RequestType, str]:
         "stock",
         "price",
         "in stock",
-        "available",
         "specification",
         "tn-",
     )
@@ -70,11 +69,13 @@ def classify_request(message: str) -> tuple[RequestType, str]:
 
     company_terms = (
         "policy",
+        "policies",
         "warranty",
         "return",
         "refund",
         "delivery",
         "shipping",
+        "support",
         "certificate",
         "company",
     )
@@ -296,7 +297,8 @@ def _product_answer(
 def _product_fallback(products: tuple[Any, ...], missing_codes: tuple[str, ...]) -> str:
     lines = [
         f"{product.name} ({product.product_code}) costs {product.price:.2f}; "
-        f"stock quantity is {product.stock_quantity}."
+        f"category is {product.category}; stock quantity is {product.stock_quantity}; "
+        f"it is {'in stock' if product.stock_quantity > 0 else 'out of stock'}."
         for product in products
     ]
     lines.extend(f"No product was found for {code}." for code in missing_codes)

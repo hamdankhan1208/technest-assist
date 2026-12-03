@@ -15,7 +15,9 @@ from tender_analysis import TenderAnalysisError, TenderAnalysisResult
         ("Is TN-LAP-0042 in stock?", "product"),
         ("What is TN_LAP_0042?", "product"),
         ("What is the laptop price?", "product"),
+        ("Is an extended support package available?", "company"),
         ("What is the warranty policy?", "company"),
+        ("Summarize the main policies from the documents.", "company"),
         ("When can I return an opened item?", "company"),
         ("Check this tender requirement list", "tender"),
         ("Tell me a joke", "unsupported"),
@@ -310,7 +312,21 @@ def test_sql_agent_surfaces_llm_failure_and_uses_verified_fallback(monkeypatch):
     assert state["llm_error"] == "RuntimeError"
     assert state["llm_error_details"] == "provider unavailable"
     assert "1250.00" in state["response"]
+    assert "category is Laptop" in state["response"]
     assert "stock quantity is 7" in state["response"]
+    assert "it is in stock" in state["response"]
+
+
+def test_product_fallback_reports_category_and_unavailable_stock():
+    product = ProductRecord(
+        "TN-MON-0040", "TechView Display", "Monitor", Decimal("1387.43"), 0
+    )
+
+    answer = agent_orchestration._product_fallback((product,), ())
+
+    assert "category is Monitor" in answer
+    assert "stock quantity is 0" in answer
+    assert "it is out of stock" in answer
 
 
 def test_sql_agent_requires_a_product_code():

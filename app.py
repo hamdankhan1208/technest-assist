@@ -7,6 +7,7 @@ from uuid import uuid4
 import streamlit as st
 
 from agent_orchestration import route_request
+from email_service import fetch_email_messages, send_email, validate_email_address
 from observability import record_review_decision as record_review_metric
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -43,7 +44,127 @@ def create_review_item(
         "llm_error_details": result.get("llm_error_details", ""),
         "llm_provider": result.get("llm_provider", ""),
         "review_state": result.get("review_status", "pending_review"),
+        "email": result.get("email") or {},
+        "delivery": result.get("delivery") or {},
     }
+
+
+def create_outbound_email_item(
+    *, provider: str, recipient: str, subject: str, body: str
+) -> dict[str, Any]:
+    """Create a manually composed email draft that must pass human review."""
+
+    recipient_value = validate_email_address(recipient)
+    subject_value = subject.strip()
+    body_value = body.strip()
+    if not subject_value or not body_value:
+        raise ValueError("Subject and email body are required.")
+    if "\r" in subject_value or "\n" in subject_value:
+        raise ValueError("Subject must be a single line.")
+    if provider not in {"mailpit", "gmail"}:
+        raise ValueError("Email provider must be mailpit or gmail.")
+
+    item = create_review_item(
+        f"Outbound email to {recipient_value}\nSubject: {subject_value}",
+        {
+            "request_type": "email",
+            "agent": "manual_email_composer",
+            "response": "Manually composed email awaiting human review.",
+            "draft_response": body_value,
+            "review_status": "pending_review",
+            "result": {"source": "manual_composition"},
+            "email": {
+                "provider": provider,
+                "kind": "outbound",
+                "recipient": recipient_value,
+                "subject": subject_value,
+            },
+        },
+    )
+    return item
+
+
+def merge_imported_email_messages(
+    items: list[dict[str, Any]],
+    messages: list[dict[str, str]],
+    *,
+    provider: str = "mailpit",
+    router: Any = route_request,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Import new email messages once and route each body as a review request."""
+
+    imported_ids = {
+        item.get("email", {}).get("id")
+        for item in items
+        if item.get("email", {}).get("id")
+    }
+    imported: list[dict[str, Any]] = []
+    skipped = {"duplicate": 0, "empty_body": 0, "missing_id": 0}
+
+    for message in messages:
+        message_id = str(message.get("id") or "").strip()
+        if not message_id:
+            skipped["missing_id"] += 1
+            continue
+        if message_id in imported_ids:
+            skipped["duplicate"] += 1
+            continue
+
+        request_text = str(message.get("body") or "").strip()
+        if not request_text:
+            skipped["empty_body"] += 1
+            continue
+
+        result = router(request_text)
+        item = create_review_item(request_text, result)
+        item["email"] = {
+            "provider": provider,
+            "id": message_id,
+            "sender": str(message.get("sender") or "").strip(),
+            "recipient": str(message.get("recipient") or "").strip(),
+            "subject": str(message.get("subject") or "").strip(),
+        }
+        items.append(item)
+        imported_ids.add(message_id)
+        imported.append(item)
+
+    return imported, skipped
+
+
+merge_imported_mailpit_messages = merge_imported_email_messages
+
+
+def send_approved_reply(item: dict[str, Any]) -> dict[str, str]:
+    """Send an approved draft to its inbound sender or explicit outbound recipient."""
+
+    if item.get("review_state") != "approved":
+        raise PermissionError("Email delivery requires an approved review item.")
+
+    if item.get("delivery", {}).get("status") == "sent":
+        raise ValueError("This email item has already been sent.")
+
+    email = item.get("email") or {}
+    is_outbound = email.get("kind") == "outbound"
+    recipient_key = "recipient" if is_outbound else "sender"
+    recipient = str(email.get(recipient_key) or "").strip()
+    subject = str(email.get("subject") or "").strip()
+    draft = str(item.get("draft_response") or "").strip()
+    if not recipient or not draft:
+        raise ValueError("Approved email items require a recipient and draft response.")
+
+    reply_subject = subject
+    if not is_outbound and not subject.casefold().startswith("re:"):
+        reply_subject = f"Re: {subject or 'TechNest Assist'}"
+    provider = str(email.get("provider") or "mailpit")
+    delivery = send_email(
+        provider=provider,
+        recipient=recipient,
+        subject=reply_subject,
+        body=draft,
+        approved=True,
+    )
+    item["delivery"] = delivery
+    return delivery
 
 
 def save_draft(item: dict[str, Any], draft: str) -> None:
@@ -129,6 +250,7 @@ def _report_label(item: dict[str, Any]) -> str:
 def _format_type(request_type: str) -> str:
     return {
         "company": "Policy / company",
+        "email": "Outbound email",
         "product": "Product lookup",
         "tender": "Tender review",
         "unsupported": "Unsupported request",
@@ -451,6 +573,88 @@ def _render_queue(items: list[dict[str, Any]]) -> None:
         "This is a session-only workspace. Nothing is sent, shared, or saved to a team queue."
     )
 
+    with st.expander("Import email", expanded=False):
+        provider = st.selectbox(
+            "Email provider",
+            ("mailpit", "gmail"),
+            format_func=lambda value: value.capitalize(),
+            key="email_provider",
+        )
+        st.caption("Fetch recent messages and create review items explicitly.")
+        if st.button(
+            f"Fetch {provider.capitalize()} messages",
+            key="fetch_email_messages",
+        ):
+            try:
+                messages = fetch_email_messages(provider=provider, limit=20)
+                imported, skipped = merge_imported_email_messages(
+                    items, messages, provider=provider
+                )
+                skipped_total = sum(skipped.values())
+            except Exception as error:
+                st.error(f"Email messages could not be imported. Details: {error}")
+            else:
+                if imported:
+                    st.success(
+                        f"Imported {len(imported)} new {provider.capitalize()} message(s)."
+                    )
+                    if skipped_total:
+                        st.caption(
+                            f"Also skipped: {skipped['duplicate']} already-imported, "
+                            f"{skipped['empty_body']} with no usable body text, and "
+                            f"{skipped['missing_id']} without a message ID."
+                        )
+                    st.session_state.selected_item_id = imported[0]["id"]
+                    st.session_state.workspace_view = "Request detail"
+                    st.rerun()
+                elif skipped_total:
+                    st.info(
+                        f"No new {provider.capitalize()} messages were imported. "
+                        f"Skipped: {skipped['duplicate']} already-imported, "
+                        f"{skipped['empty_body']} with no usable body text, and "
+                        f"{skipped['missing_id']} without a message ID."
+                    )
+                else:
+                    st.info(
+                        f"No messages matched the current {provider.capitalize()} "
+                        "inbox query."
+                    )
+
+    with st.expander("Compose test email", expanded=False):
+        st.caption(
+            "Compose a one-off email. It will remain a draft until approved and explicitly sent."
+        )
+        with st.form("compose_email_form", clear_on_submit=False):
+            compose_provider = st.selectbox(
+                "Send using",
+                ("mailpit", "gmail"),
+                format_func=lambda value: value.capitalize(),
+                key="compose_email_provider",
+            )
+            compose_recipient = st.text_input(
+                "Recipient email address", key="compose_email_recipient"
+            )
+            compose_subject = st.text_input("Subject", key="compose_email_subject")
+            compose_body = st.text_area("Email body", key="compose_email_body")
+            compose_submitted = st.form_submit_button(
+                "Create email for review", type="primary"
+            )
+        if compose_submitted:
+            try:
+                email_item = create_outbound_email_item(
+                    provider=compose_provider,
+                    recipient=compose_recipient,
+                    subject=compose_subject,
+                    body=compose_body,
+                )
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                items.append(email_item)
+                st.session_state.selected_item_id = email_item["id"]
+                st.session_state.workspace_view = "Request detail"
+                st.rerun()
+
     with st.expander("New request", expanded=not items):
         st.caption("Start with a common request type, or write your own below.")
         starter_columns = st.columns(3)
@@ -715,14 +919,51 @@ def _render_review_controls(item: dict[str, Any]) -> None:
     state = item["review_state"]
     st.write(f"**Current review state:** `{state}`")
     st.caption(
-        "This is a local review decision for this browser session only. It does not "
-        "send email, distribute a report, or call an approval service."
+        "This review decision is local to this browser session. Approval alone does "
+        "not send email; sending requires a separate explicit confirmation."
     )
 
     if state != "pending_review":
         st.info(
             f"This item was marked {state}. Its review decision cannot be changed here."
         )
+        if state == "approved" and item.get("email"):
+            provider = str(item.get("email", {}).get("provider") or "mailpit")
+            if item.get("delivery", {}).get("status") == "sent":
+                st.success(
+                    f"This approved email was sent through {provider.capitalize()}."
+                )
+            else:
+                confirm_key = f"confirm_send_{item['id']}"
+                if st.session_state.get(confirm_key):
+                    with st.form(f"confirm_email_send_{item['id']}"):
+                        st.warning(
+                            f"Confirm sending this approved email and its current edited draft through {provider.capitalize()}."
+                        )
+                        confirmed = st.form_submit_button(
+                            "Confirm send", type="primary"
+                        )
+                        cancelled = st.form_submit_button("Cancel")
+                    if confirmed:
+                        try:
+                            delivery = send_approved_reply(item)
+                        except Exception as error:
+                            st.error(f"Email delivery failed. Details: {error}")
+                        else:
+                            st.session_state.pop(confirm_key, None)
+                            st.success(
+                                f"Sent to {delivery['recipient']} through {provider.capitalize()}."
+                            )
+                            st.rerun()
+                    if cancelled:
+                        st.session_state.pop(confirm_key, None)
+                        st.rerun()
+                elif st.button(
+                    f"Send approved email via {provider.capitalize()}",
+                    key=f"send_email_{item['id']}",
+                ):
+                    st.session_state[confirm_key] = True
+                    st.rerun()
         return
 
     pending_decision = st.session_state.get("pending_decision")
@@ -764,7 +1005,12 @@ def _render_detail(item: dict[str, Any]) -> None:
         st.session_state.workspace_view = "Review queue"
         st.rerun()
 
-    st.header(f"{_format_type(item['request_type'])} request")
+    title = (
+        "Outbound email draft"
+        if item["request_type"] == "email"
+        else f"{_format_type(item['request_type'])} request"
+    )
+    st.header(title)
     st.caption(
         f"Request {item['id'][:8]} | "
         f"{item['review_state'].replace('_', ' ').capitalize()}"
